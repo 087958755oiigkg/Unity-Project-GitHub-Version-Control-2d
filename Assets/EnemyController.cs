@@ -13,6 +13,8 @@ public class EnemyController : MonoBehaviour
     [SerializeField, Min(.01f)] private float attackInterval = 1f;
     [Tooltip("敵人中心與主角中心距離小於此值就會造成傷害（不必碰撞）。應大於 Stop Distance。")]
     [SerializeField, Min(0)] private float attackRange = .7f;
+    [Tooltip("被玩家擊殺時給予的經驗值。")]
+    [SerializeField, Min(0)] private int experienceReward = 1;
 
     [Header("敵人動畫")]
     [SerializeField] private Animator visualAnimator;
@@ -193,7 +195,12 @@ public class EnemyController : MonoBehaviour
         float applied = Mathf.Min(health, amount);
         health -= applied;
         if (applied > 0) NotifyHealthChanged();
-        if (IsDead) Die();
+        if (IsDead)
+        {
+            // 先回收敵人，再給經驗值：升級時遊戲會暫停，這樣畫面上不會留下已死亡的敵人。
+            Die();
+            if (PlayerController.Instance != null) PlayerController.Instance.AddExperience(experienceReward);
+        }
         return applied;
     }
     public float Heal(float amount)

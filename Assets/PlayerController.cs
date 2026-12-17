@@ -46,6 +46,26 @@ public class PlayerController : MonoBehaviour
     public event System.Action<float, float> HealthChanged;
     private void NotifyHealthChanged() { HealthChanged?.Invoke(health, maxHealth); }
 
+    // 升級三選一：經驗值 / 等級 / 強化數值。
+    private PlayerExperience experience;
+    private PlayerUpgradeStats upgradeStats;
+    public event System.Action<PlayerController> Died;
+    public event System.Action<int> LevelChanged;
+    public int Level => experience != null ? experience.Level : 1;
+    public PlayerExperience Experience => experience;
+    public PlayerUpgradeStats UpgradeStats => upgradeStats;
+    public float MoveSpeed => moveSpeed;
+    public void SetMoveSpeed(float value) { moveSpeed = Mathf.Max(0, value); }
+    public void AddExperience(int amount) { if (!IsDead && experience != null) experience.AddExperience(amount); }
+    private void ForwardLevelChanged(int level) { LevelChanged?.Invoke(level); }
+
+    // 武器實際數值 = 基礎值 + 升級加成（新發射的投射物才會套用）。
+    private float EffectiveAttackInterval => Mathf.Max(.01f, attackInterval * (upgradeStats != null ? upgradeStats.AttackIntervalMultiplier : 1));
+    private float EffectiveAttackRange => attackRange + (upgradeStats != null ? upgradeStats.RangeBonus : 0);
+    private float EffectiveDamage => projectileDamage + (upgradeStats != null ? upgradeStats.DamageBonus : 0);
+    private float EffectiveProjectileSpeed => projectileSpeed * (upgradeStats != null ? upgradeStats.ProjectileSpeedMultiplier : 1);
+    private float EffectiveProjectileLifetime => Mathf.Max(.01f, projectileLifetime * (upgradeStats != null ? upgradeStats.ProjectileLifetimeMultiplier : 1));
+
     private void Awake()
     {
         if (Instance != null && Instance != this) { Destroy(gameObject); return; }
@@ -53,6 +73,12 @@ public class PlayerController : MonoBehaviour
         body = GetComponent<Rigidbody2D>();
         body.constraints |= RigidbodyConstraints2D.FreezeRotation;
         health = Mathf.Max(1, maxHealth);
+        // 沒有手動加元件時自動補上，場景不需要另外接線。
+        experience = GetComponent<PlayerExperience>();
+        if (experience == null) experience = gameObject.AddComponent<PlayerExperience>();
+        experience.LevelUp += ForwardLevelChanged;
+        upgradeStats = GetComponent<PlayerUpgradeStats>();
+        if (upgradeStats == null) upgradeStats = gameObject.AddComponent<PlayerUpgradeStats>();
         if (animator == null) animator = GetComponentInChildren<Animator>(true);
         if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>(true);
         SetupAnimation();
@@ -119,7 +145,8 @@ public class PlayerController : MonoBehaviour
 
     private void Update()
     {
-        if (IsDead) { input = Vector2.zero; return; }
+        // 升級選單暫停時（timeScale = 0）不讀輸入、不射擊。
+        if (IsDead || Time.timeScale <= 0) { input = Vector2.zero; return; }
         Keyboard keyboard = Keyboard.current;
         input = Vector2.zero;
         if (keyboard != null)
@@ -133,7 +160,7 @@ public class PlayerController : MonoBehaviour
         if (Time.time >= nextAttackTime)
         {
             EnemyController target = FindNearestEnemy();
-            if (target != null) { Fire(target); nextAttackTime = Time.time + attackInterval; }
+            if (target != null) { Fire(target); nextAttackTime = Time.time + EffectiveAttackInterval; }
         }
     }
     private void FixedUpdate() { if (body != null) body.velocity = IsDead ? Vector2.zero : input * moveSpeed; }
@@ -148,8 +175,9 @@ public class PlayerController : MonoBehaviour
     private EnemyController FindNearestEnemy()
     {
         EnemyController nearest = null;
-        float best = attackRange * attackRange;
-        foreach (Collider2D hit in Physics2D.OverlapCircleAll(transform.position, attackRange))
+        float range = EffectiveAttackRange;
+        float best = range * range;
+        foreach (Collider2D hit in Physics2D.OverlapCircleAll(transform.position, range))
         {
             EnemyController enemy = hit.GetComponentInParent<EnemyController>();
             if (enemy == null || enemy.IsDead || !enemy.gameObject.activeInHierarchy) continue;
@@ -174,9 +202,9 @@ public class PlayerController : MonoBehaviour
             obj.SetActive(true);
             PlayerProjectile shot = obj.GetComponent<PlayerProjectile>();
             if (shot == null) shot = obj.AddComponent<PlayerProjectile>();
-            shot.Initialize(projectileDamage, projectileLifetime);
+            shot.Initialize(EffectiveDamage, EffectiveProjectileLifetime);
             Rigidbody2D projectileBody = obj.GetComponent<Rigidbody2D>();
-            if (projectileBody != null) projectileBody.velocity = direction * projectileSpeed;
+            if (projectileBody != null) projectileBody.velocity = direction * EffectiveProjectileSpeed;
             else { Debug.LogError("投射物需要 Rigidbody2D", obj); Destroy(obj); }
         }
     }
@@ -186,7 +214,7 @@ public class PlayerController : MonoBehaviour
         float applied = Mathf.Min(health, amount);
         health -= applied;
         if (applied > 0) NotifyHealthChanged();
-        if (IsDead) { input = Vector2.zero; if (body != null) body.velocity = Vector2.zero; Debug.Log("玩家死亡", this); }
+        if (IsDead) { input = Vector2.zero; if (body != null) body.velocity = Vector2.zero; Debug.Log("玩家死亡", this); Died?.Invoke(this); }
         return applied;
     }
     public float Heal(float amount)
@@ -207,9 +235,10 @@ public class PlayerController : MonoBehaviour
     private void OnDestroy()
     {
         if (Instance == this) Instance = null;
+        if (experience != null) experience.LevelUp -= ForwardLevelChanged;
         if (overrideController != null) Destroy(overrideController);
     }
-    private void OnDrawGizmosSelected() { Gizmos.DrawWireSphere(transform.position, attackRange); }
+    private void OnDrawGizmosSelected() { Gizmos.DrawWireSphere(transform.position, Application.isPlaying ? EffectiveAttackRange : attackRange); }
 }
 
 // 輔助類別與主角控制器放在同一份檔案，不需要另外建立腳本。
